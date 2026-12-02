@@ -549,25 +549,65 @@ function stripHtml(html) {
     return tmp.textContent || "";
 }
 
-function scanSingleTextForAiFlags(plainText) {
-    const textOutsideQuotes = plainText.replace(/«[^»]*»/g, " [CIT] ");
-    const found = [];
+function hasConcreteLegalAnchor(plainText, htmlText) {
+    // Riconosce citazioni bibliografiche, articoli, leggi, sentenze, anni o richiami di nota <sup>
+    if (/<sup\b/i.test(String(htmlText || ""))) return true;
+    const anchorRegex = /\b(artt?\.|c\.p\.p?\.|c\.c\.|c\.p\.c\.|cost\.|cass\.|corte\s+(cost|edu|cass)|sez\.\s*un\.|d\.lgs\.?|d\.l\.|legge\s+\d|l\.\s*\d|n\.\s*\d+|sent\.|op\.\s*cit\.|cfr\.|par\.|pagg?\.|pp\.)|\[\s*[^\]]{3,}\]|\([A-ZÀÈÉÌÒÙ][a-zàèéìòù]+,\s*(19|20)\d{2}\)|\b(19|20)\d{2}\b/i;
+    return anchorRegex.test(String(plainText || ""));
+}
 
+function scanSingleTextForAiFlags(plainText) {
+    const masked = window.maskProtectedSpans ? window.maskProtectedSpans(plainText) : plainText.replace(/«[^»]*»/g, " [CIT] ");
+    const normText = window.normalizeForLegalScan ? window.normalizeForLegalScan(masked) : masked.toLowerCase();
+    const found = [];
+    const seenLabels = new Set();
+
+    const pushFlag = (label, weight) => {
+        if (!seenLabels.has(label)) {
+            seenLabels.add(label);
+            found.push({ label, weight });
+        }
+    };
+
+    // 1. Pattern strutturali Regex (gerundi di coda, parallelismi, nominalizzazioni)
     AI_PATTERNS.forEach(pat => {
-        if (!pat.countRepeat && pat.regex.test(textOutsideQuotes)) {
-            found.push({ label: pat.label, weight: pat.weight });
+        if (!pat.countRepeat && pat.regex.test(masked)) {
+            pushFlag(pat.label, pat.weight);
         }
     });
 
+    // 2. Dizionario strutturato 3 Livelli (Livello 3 Chatbot + Livello 2 Forte/Medio)
+    const dict = window.CALIBRO_DICTIONARY;
+    if (dict && window.buildBoundaryRegex) {
+        (dict.level3_chatbot || []).forEach(item => {
+            if (window.buildBoundaryRegex(item.phrase).test(normText)) {
+                pushFlag(`[Liv.3 ${item.category}] "${item.phrase}" (rimuovi subito!)`, 3);
+            }
+        });
+
+        (dict.level2_strong || []).forEach(item => {
+            if (window.buildBoundaryRegex(item.phrase).test(normText)) {
+                pushFlag(`[Liv.2 ${item.category}] "${item.phrase}"`, 2);
+            }
+        });
+
+        (dict.level2_medium || []).forEach(item => {
+            if (window.buildBoundaryRegex(item.phrase).test(normText)) {
+                pushFlag(`[Liv.2 ${item.category}] "${item.phrase}"`, 1);
+            }
+        });
+    }
+
+    // 3. Regole personalizzate aggiunte dall'utente nel modale Dominio
     (state.config.customBannedRules || []).forEach(ruleStr => {
         const parts = ruleStr.split("=>");
         const phrase = (parts[0] || "").trim();
         const hint = (parts[1] || "").trim();
-        if (phrase.length >= 3 && textOutsideQuotes.toLowerCase().includes(phrase.toLowerCase())) {
-            found.push({
-                label: `Regola vietata ("${phrase}"${hint ? " -> " + hint : ""})`,
-                weight: 2
-            });
+        if (phrase.length >= 3) {
+            const normPhrase = window.normalizeForLegalScan ? window.normalizeForLegalScan(phrase) : phrase.toLowerCase();
+            if (normText.includes(normPhrase)) {
+                pushFlag(`Regola personalizzata ("${phrase}"${hint ? " -> " + hint : ""})`, 2);
+            }
         }
     });
 
@@ -576,24 +616,91 @@ function scanSingleTextForAiFlags(plainText) {
 
 function evaluateSentencesRisk(sentences) {
     const proseSentences = sentences.filter(s => !s.isHeading);
+    const dict = window.CALIBRO_DICTIONARY;
+    const normHelper = window.normalizeForLegalScan || (t => String(t || "").toLowerCase());
+    const maskHelper = window.maskProtectedSpans || (t => String(t || "").replace(/«[^»]*»/g, " [CIT] "));
 
+    // Pre-calcolo frequenze globali e per capoverso delle formule di LIVELLO 1 (silenziose se usate 1 sola volta)
+    const level1AllPhrases = dict
+        ? [
+            ...(dict.level1_transitions || []).map(p => ({ phrase: p, group: "transizione" })),
+            ...(dict.level1_legal || []).map(p => ({ phrase: p, group: "formula giuridica" }))
+        ]
+        : [];
+
+    const level1GlobalCounts = {};
+    const paraLevel1Total = {};
+    const sentenceLevel1Hits = proseSentences.map(() => []);
+
+    if (level1AllPhrases.length && window.buildBoundaryRegex) {
+        const compiledL1 = level1AllPhrases.map(item => ({
+            ...item,
+            regex: window.buildBoundaryRegex(item.phrase)
+        }));
+
+        proseSentences.forEach((s, idx) => {
+            const normClean = normHelper(maskHelper(s.plain));
+            compiledL1.forEach(item => {
+                item.regex.lastIndex = 0;
+                const matches = normClean.match(item.regex);
+                if (matches && matches.length) {
+                    level1GlobalCounts[item.phrase] = (level1GlobalCounts[item.phrase] || 0) + matches.length;
+                    paraLevel1Total[s.pIdx] = (paraLevel1Total[s.pIdx] || 0) + matches.length;
+                    sentenceLevel1Hits[idx].push(item);
+                }
+            });
+        });
+    }
+
+    // Valutazione finale periodo per periodo
     for (let p = 0; p < proseSentences.length; p++) {
         const s = proseSentences[p];
         let score = 0;
-        const textOutsideQuotes = s.plain.replace(/«[^»]*»/g, " [CIT] ");
+        const textOutsideQuotes = maskHelper(s.plain);
+        const normOutsideQuotes = normHelper(textOutsideQuotes);
 
-        // 1. Controlla pattern diretti + regole custom dell'utente
+        // 1. Pattern strutturali + Livello 3 + Livello 2 + Regole custom
         const directHits = scanSingleTextForAiFlags(s.plain);
         directHits.forEach(hit => {
             s.flags.push(hit.label);
             score += hit.weight;
         });
 
-        // 2. Controlla ripetizioni ravvicinate su finestra mobile di 3 frasi
+        // 2. Livello 1 (Transizioni & Formule giuridiche): scatta SOLO se ripetuta >=2x nel testo O >=3 nel capoverso
+        const hitsL1 = sentenceLevel1Hits[p] || [];
+        hitsL1.forEach(item => {
+            const totalOccurrences = level1GlobalCounts[item.phrase] || 0;
+            if (totalOccurrences >= 2) {
+                s.flags.push(`[Liv.1 Ripetizione ${totalOccurrences}x] ${item.group}: "${item.phrase}"`);
+                score += totalOccurrences >= 3 ? 2 : 1;
+            }
+        });
+        if (hitsL1.length > 0 && (paraLevel1Total[s.pIdx] || 0) >= 3 && !hitsL1.some(i => (level1GlobalCounts[i.phrase] || 0) >= 2)) {
+            s.flags.push(`[Liv.1 Densità capoverso] ${paraLevel1Total[s.pIdx]} formule standard accumulate nello stesso paragrafo`);
+            score += 1;
+        }
+
+        // 3. Controllo "Giurisprudenza / Dottrina Fantasma" (priva di citazione puntuale nella frase o in quella successiva)
+        if (dict?.ghostCitationTriggers && window.buildBoundaryRegex) {
+            const matchedGhost = dict.ghostCitationTriggers.find(tr => window.buildBoundaryRegex(tr).test(normOutsideQuotes));
+            if (matchedGhost) {
+                const nextSamePara = (p < proseSentences.length - 1 && proseSentences[p + 1].pIdx === s.pIdx)
+                    ? proseSentences[p + 1]
+                    : null;
+                const hasAnchorHere = hasConcreteLegalAnchor(s.plain, s.html);
+                const hasAnchorNext = nextSamePara ? hasConcreteLegalAnchor(nextSamePara.plain, nextSamePara.html) : false;
+                if (!hasAnchorHere && !hasAnchorNext) {
+                    s.flags.push(`Richiamo generico senza fonte ("${matchedGhost}"): indica sentenza, articolo o autore`);
+                    score += 1;
+                }
+            }
+        }
+
+        // 4. Ripetizioni ravvicinate verbi-ponte (es. "consente di", "costituisce")
         AI_PATTERNS.filter(pat => pat.countRepeat).forEach(pat => {
             if (textOutsideQuotes.match(pat.regex)) {
-                const prev = p > 0 ? proseSentences[p - 1].plain.replace(/«[^»]*»/g, "") : "";
-                const next = p < proseSentences.length - 1 ? proseSentences[p + 1].plain.replace(/«[^»]*»/g, "") : "";
+                const prev = p > 0 ? maskHelper(proseSentences[p - 1].plain) : "";
+                const next = p < proseSentences.length - 1 ? maskHelper(proseSentences[p + 1].plain) : "";
                 const windowMatches = ((prev + " " + textOutsideQuotes + " " + next).match(pat.regex) || []).length;
                 if (windowMatches >= 2) {
                     s.flags.push(`Ripetizione ravvicinata (${windowMatches}x): ${pat.label}`);
@@ -602,7 +709,7 @@ function evaluateSentencesRisk(sentences) {
             }
         });
 
-        // 3. Monotonia ritmica locale: anche 2 sole frasi adiacenti quasi identiche (20-38 parole) o tripletta piatta
+        // 5. Monotonia ritmica locale
         if (p >= 1 && p < proseSentences.length - 1) {
             const wPrev = proseSentences[p - 1].wordCount;
             const wCurr = s.wordCount;
@@ -1671,6 +1778,9 @@ function initResizableSplitters() {
    9. REGOLE SEMPLIFICATE (CHIP VISUALI, PRESET 1-CLIC, ESTRATTORE IA) & SETUP
    ========================================================================= */
 function openModal(id) {
+    document.querySelectorAll(".modal-backdrop").forEach(m => {
+        if (m.id !== id) m.classList.add("hidden");
+    });
     document.getElementById(id)?.classList.remove("hidden");
 }
 
@@ -2366,6 +2476,21 @@ function initApp() {
     });
 
     analyzeCurrentEditor();
+    // Guardia diagnostica DOM per modali e stato caricamento dizionario
+    document.querySelectorAll(".modal-backdrop .modal-backdrop").forEach(nested => {
+        logEvent("error", "DOM-Guard", `Modale #${nested.id} annidato erroneamente dentro un altro modale! Verifica i </div> in index.html.`);
+    });
+
+    if (window.CALIBRO_DICTIONARY) {
+        const d = window.CALIBRO_DICTIONARY;
+        const totalEntries = (d.level3_chatbot?.length || 0) + (d.level2_strong?.length || 0) +
+            (d.level2_medium?.length || 0) + (d.level1_transitions?.length || 0) +
+            (d.level1_legal?.length || 0) + (d.ghostCitationTriggers?.length || 0);
+        logEvent("info", "Dictionary", `Caricate ${totalEntries} voci su 3 livelli + controllo citazioni fantasma (0 token API).`);
+    } else {
+        logEvent("warn", "Dictionary", "dictionary.js non trovato! Carica dictionary.js nella stessa cartella di index.html.");
+    }
+
     logEvent("info", "Boot", `Calibro Giuridico pronto (${state.provider}).`);
 }
 
