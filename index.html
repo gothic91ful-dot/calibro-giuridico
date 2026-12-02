@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Calibro Giuridico — Revisione Sintattica e Stesura Tesi</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <!-- TOP HEADER -->
+    <header class="topbar">
+        <div class="brand">
+            <span class="brand-badge">CG</span>
+            <div>
+                <h1>Calibro Giuridico</h1>
+                <p class="subtitle">Revisione anti-pattern IA &amp; Stesura assistita per Google Docs</p>
+            </div>
+        </div>
+
+        <div class="topbar-controls">
+            <div class="domain-selector-wrap">
+                <label for="chapterSelect">Contesto Capitolo:</label>
+                <select id="chapterSelect" title="Seleziona il capitolo per adattare le regole giuridiche"></select>
+                <button id="btnEditDomains" class="btn btn-ghost btn-sm" title="Modifica Capitoli e Termini Protetti">
+                    Configura Dominio
+                </button>
+            </div>
+
+            <div class="topbar-actions">
+                <button id="btnOpenGuide" class="btn btn-secondary">Guida Operativa</button>
+                <button id="btnBackupJson" class="btn btn-ghost" title="Esporta o Importa lavoro e configurazione">Backup JSON</button>
+                <button id="btnOpenSetup" class="btn btn-primary">
+                    <span id="apiKeyStatusDot" class="status-dot dot-red"></span>
+                    Chiave IA / Magic Link
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- METRICS RIBBON -->
+    <section class="metrics-bar">
+        <div class="metric-card" title="Deviazione standard della lunghezza delle frasi. Sotto 6 indica ritmo piatto tipico IA; sopra 8 indica buon ritmo umano.">
+            <span class="metric-label">Varianza Ritmo (Burstiness)</span>
+            <div class="metric-value-row">
+                <strong id="metricBurstiness">0.0</strong>
+                <span id="badgeBurstiness" class="badge badge-neutral">In attesa</span>
+            </div>
+        </div>
+
+        <div class="metric-card" title="Numero di spie lessicali o strutturali tipiche dei modelli linguistici trovate nel testo.">
+            <span class="metric-label">Spie Sintattiche IA</span>
+            <div class="metric-value-row">
+                <strong id="metricClichés">0</strong>
+                <span id="badgeClichés" class="badge badge-neutral">Nessun testo</span>
+            </div>
+        </div>
+
+        <div class="metric-card" title="Citazioni letterali tra caporali «...» protette automaticamente dalla riscrittura.">
+            <span class="metric-label">Citazioni «...» Blindate</span>
+            <div class="metric-value-row">
+                <strong id="metricQuotes">0</strong>
+                <span class="badge badge-info">Scudo Attivo</span>
+            </div>
+        </div>
+
+        <div class="metric-card rhythm-strip-card">
+            <div class="rhythm-header">
+                <span class="metric-label">Mappa Lunghezza Frasi (parole per periodo — clicca una barra per saltare alla frase)</span>
+                <span id="wordCountTotal" class="word-count-label">0 parole totali</span>
+            </div>
+            <div id="rhythmBarsContainer" class="rhythm-bars">
+                <span class="placeholder-hint">Incolla un paragrafo da Google Docs per visualizzare l'analisi ritmica...</span>
+            </div>
+        </div>
+    </section>
+
+    <!-- MAIN WORKSPACE (RESIZABLE) -->
+    <main id="mainWorkspace" class="workspace">
+        <!-- LEFT COLUMN: EDITOR & EXTERNAL DICTATION DRAFT -->
+        <section id="leftPanel" class="panel editor-panel">
+            <div class="panel-header">
+                <div class="mode-tabs">
+                    <button id="tabModeBisturi" class="tab-btn active" data-mode="bisturi" title="Rifinisci e perfeziona il testo per la stesura definitiva">
+                        1. Bella Copia &amp; Bisturi Anti-IA
+                    </button>
+                    <button id="tabModeDraft" class="tab-btn" data-mode="draft" title="Trasforma il testo dettato su Word/Apple/Docs o i tuoi appunti in prosa giuridica">
+                        2. Da Dettato / Appunti a Bozza Giuridica
+                    </button>
+                </div>
+
+                <div class="editor-toolbar">
+                    <button id="btnUndoSnapshot" class="btn btn-ghost btn-sm" disabled title="Annulla ultima modifica (Rollback)">
+                        &#8630; Rollback (<span id="undoCount">0</span>)
+                    </button>
+                    <button id="btnSampleText" class="btn btn-ghost btn-sm" title="Carica estratto di prova dal Cap. 1.1">
+                        Carica Esempio 1.1
+                    </button>
+                    <button id="btnClearEditor" class="btn btn-ghost btn-sm">Svuota</button>
+                    <button id="btnCopyForGDocs" class="btn btn-success btn-sm" title="Copia preservando corsivi, grassetti e apici per Google Docs">
+                        Copia per Google Docs
+                    </button>
+                </div>
+            </div>
+
+            <!-- MODE 1: RICH EDITOR ("BELLA COPIA") -->
+            <div id="viewBisturi" class="mode-view active">
+                <div class="formatting-subbar">
+                    <div class="format-btns">
+                        <button type="button" class="fmt-btn" data-cmd="italic" title="Corsivo (Ctrl+I)"><em>I</em> Corsivo</button>
+                        <button type="button" class="fmt-btn" data-cmd="bold" title="Grassetto (Ctrl+B)"><strong>B</strong> Grassetto</button>
+                        <button type="button" class="fmt-btn" id="btnInsertCaporali" title="Racchiudi selezione tra caporali «...»">«Citazione»</button>
+                    </div>
+                    <span class="subbar-tip">Fase finale ("Bella"): clicca una barra in alto o un periodo a destra per rifinirlo nel suo contesto.</span>
+                </div>
+
+                <div id="richEditor" class="rich-editor" contenteditable="true" spellcheck="true"
+                     data-placeholder="Incolla qui un sottocapitolo da Google Docs, oppure invialo qui direttamente dalla Scheda 2 dopo aver trasformato i tuoi appunti..."></div>
+            </div>
+
+            <!-- MODE 2: EXTERNAL DICTATION / NOTES TO LEGAL DRAFT -->
+            <div id="viewDraft" class="mode-view">
+                <div class="draft-instructions">
+                    <strong>Fase 1 — Dal tuo parlato alla Bozza Giuridica (0% impronta IA):</strong>
+                    Detta liberamente i concetti usando la dettatura nativa del tuo PC/Mac (<code>Win+H</code> su Windows, <code>Fn+Fn</code> su Mac, oppure Dettatura Vocale di Word / Pages / Google Docs) e incolla qui il testo grezzo. L'IA lo trasformerà in un testo giuridico ordinato <strong>conservando il tuo ritmo naturale</strong>, pronto da rifinire nella Scheda 1 ("Bella Copia").
+                </div>
+
+                <textarea id="rawDraftInput" class="raw-textarea"
+                          placeholder="Incolla qui il tuo dettato grezzo o i tuoi appunti veloci...&#10;&#10;Esempio: Qui voglio spiegare perché Weber e Kelsen vedono lo Stato in modo diverso. Weber guarda ai fatti concreti, cioè i cittadini obbediscono perché credono che la legge sia valida. Kelsen invece esclude la psicologia sociale. Per lui conta solo che ogni norma sia prodotta rispettando una norma superiore, risalendo fino alla Grundnorm..."></textarea>
+
+                <div class="draft-footer">
+                    <label class="checkbox-inline">
+                        <input type="checkbox" id="chkStrictOneToOne" checked>
+                        Mantieni rigorosamente i miei punti fermi (1 frase dettata = 1 frase giuridica)
+                    </label>
+                    <div class="inline-form">
+                        <button id="btnClearDraft" type="button" class="btn btn-ghost btn-sm">Pulisci Appunti</button>
+                        <button id="btnTransformDraft" type="button" class="btn btn-primary">
+                            Genera Bozza Giuridica e Passa alla Scheda 1 &rarr;
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- VERTICAL RESIZE SPLITTER -->
+        <div id="vSplitter" class="v-splitter" title="Trascina per ridimensionare larghezza Editor / Analisi"></div>
+
+        <!-- RIGHT COLUMN: SENTENCE SCANNER & SURGICAL REWRITER -->
+        <section id="rightPanel" class="panel inspector-panel">
+            <div class="panel-header">
+                <h2>Analisi Periodi (Clicca barra o card per intervenire)</h2>
+                <div class="filter-pills">
+                    <button class="pill active" data-filter="all">Tutte (<span id="countAll">0</span>)</button>
+                    <button class="pill pill-red" data-filter="high">Critiche (<span id="countHigh">0</span>)</button>
+                    <button class="pill pill-yellow" data-filter="medium">Da variare (<span id="countMed">0</span>)</button>
+                </div>
+            </div>
+
+            <!-- SELECTED SENTENCE ACTION DRAWER -->
+            <div id="surgicalBox" class="surgical-box hidden">
+                <div class="surgical-header">
+                    <strong id="surgicalTitle">Intervento Chirurgico sul Periodo #1</strong>
+                    <button id="btnCloseSurgical" class="btn-icon" title="Chiudi pannello">&times;</button>
+                </div>
+
+                <!-- CONTEXT VIEW: PREV / TARGET / NEXT -->
+                <div class="surgical-context-wrap">
+                    <div id="surgicalPrevContext" class="context-neighbor hidden"></div>
+                    <div id="surgicalOriginal" class="surgical-original"></div>
+                    <div id="surgicalNextContext" class="context-neighbor hidden"></div>
+                </div>
+
+                <div id="surgicalFlags" class="surgical-flags"></div>
+
+                <div class="surgical-guidance-row">
+                    <input
+                        type="text"
+                        id="inputSurgicalNote"
+                        class="input-field input-sm"
+                        placeholder="Indicazione opzionale (es. 'mantieni enfasi sul limite al potere statale' o 'lega meglio a Kelsen')..."
+                    >
+                </div>
+
+                <div class="surgical-controls">
+                    <button
+                        id="btnGenerateVariants"
+                        type="button"
+                        class="btn btn-primary btn-sm"
+                        title="Genera 3 livelli: Conservativo, Dottrinale Coeso e Variazione Ritmica"
+                    >
+                        &#9998; Riscrivi Periodo (3 Gradi)
+                    </button>
+                    <button
+                        id="btnHarmonizeParagraph"
+                        type="button"
+                        class="btn btn-secondary btn-sm"
+                        title="Riscrive e amalgama l'intero capoverso mantenendo il filo logico complessivo"
+                    >
+                        &#10024; Armonizza Intero Capoverso
+                    </button>
+                </div>
+
+                <div id="logicalRoleBanner" class="logical-role-banner hidden"></div>
+                <div id="variantsContainer" class="variants-container"></div>
+            </div>
+
+            <!-- HORIZONTAL RESIZE SPLITTER -->
+            <div id="hSplitter" class="h-splitter hidden" title="Trascina in alto o in basso per ridimensionare il pannello varianti"></div>
+
+            <!-- SENTENCES LIST -->
+            <div id="sentencesList" class="sentences-list">
+                <div class="empty-state">
+                    <p>Le frasi del tuo testo appariranno qui classificate per rischio IA.</p>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- DIAGNOSTIC LOGCAT FOOTER -->
+    <footer class="logcat-bar">
+        <div class="logcat-summary" id="btnToggleLogcat">
+            <div class="logcat-left">
+                <span class="logcat-tag">LOGCAT</span>
+                <span id="logcatLastMsg">Sistema pronto. In attesa di configurazione chiave o inserimento testo.</span>
+            </div>
+            <div class="logcat-right">
+                <span id="activeModelLabel" class="model-pill">Modello: non connesso</span>
+                <span class="toggle-arrow" id="logcatArrow">&#9650; Apri Diagnostica</span>
+            </div>
+        </div>
+        <div id="logcatDrawer" class="logcat-drawer hidden">
+            <div class="logcat-toolbar">
+                <span>Registro eventi tecnici, chiamate API Gemini, validazione Freeze List e Clipboard</span>
+                <div>
+                    <button id="btnCopyLogs" class="btn btn-ghost btn-sm">Copia Log per Assistenza</button>
+                    <button id="btnClearLogs" class="btn btn-ghost btn-sm">Pulisci</button>
+                </div>
+            </div>
+            <pre id="logcatOutput" class="logcat-output"></pre>
+        </div>
+    </footer>
+
+    <!-- MODAL 1: MULTI-PROVIDER API KEY (QWEN / DEEPSEEK / GEMINI) & MAGIC LINK -->
+    <div id="modalSetup" class="modal-backdrop hidden">
+        <div class="modal-card modal-wide">
+            <div class="modal-header">
+                <h3>Motore IA (Qwen / DeepSeek Gratis o Gemini) &amp; Magic Link</h3>
+                <button class="btn-icon" data-close-modal="modalSetup">&times;</button>
+            </div>
+            <div class="modal-body">
+                <!-- UNLOCK BLOCK (VISIBLE IF URL HAS #setup=...) -->
+                <div id="magicUnlockSection" class="callout callout-highlight hidden">
+                    <h4>&#128274; Magic Link Rilevato!</h4>
+                    <p>Inserisci il PIN comunicato da chi ti ha inviato il link per attivare automaticamente il motore IA e il modello preconfigurato su questo computer:</p>
+                    <div class="inline-form" style="margin-top:8px;">
+                        <input type="password" id="inputUnlockPin" placeholder="Inserisci PIN..." class="input-field" style="max-width:180px;">
+                        <button id="btnUnlockMagicLink" class="btn btn-primary">Sblocca e Attiva Subito</button>
+                    </div>
+                </div>
+
+                <div class="setup-section">
+                    <h4>1. Scegli il Motore IA (Consigliato: OpenRouter con Qwen / DeepSeek Gratuiti)</h4>
+                    <p class="help-text">
+                        <strong>Perché Qwen o DeepSeek?</strong> I software antiplagio sono tarati soprattutto sullo stile di ChatGPT e Gemini. Modelli come <strong>Qwen 3 / Qwen 2.5 72B</strong> e <strong>DeepSeek V3</strong> producono costrutti sintattici diversi e su <strong>OpenRouter</strong> dispongono di versioni <code>:free</code> gratuite senza carta di credito.
+                    </p>
+
+                    <div class="inline-form" style="margin-bottom: 10px;">
+                        <label for="selectProvider" class="small-label" style="min-width:110px;">Provider IA:</label>
+                        <select id="selectProvider" class="input-field" style="max-width: 380px;">
+                            <option value="openrouter">OpenRouter.ai — Qwen 3, Qwen 2.5 72B, DeepSeek V3 (:free disponibili)</option>
+                            <option value="gemini">Google AI Studio — Gemini Flash (Gratuito con limiti RPM)</option>
+                            <option value="groq">Groq Cloud — Llama 3.3 70B / Qwen (Ultra-rapido gratuito)</option>
+                            <option value="custom">Endpoint Custom / Locale (es. Ollama, DashScope Alibaba)</option>
+                        </select>
+                    </div>
+
+                    <div id="providerHelpBanner" class="callout" style="margin-bottom: 10px;"></div>
+
+                    <div id="customEndpointRow" class="inline-form hidden" style="margin-bottom: 10px;">
+                        <label for="inputCustomBaseUrl" class="small-label" style="min-width:110px;">Base URL API:</label>
+                        <input type="text" id="inputCustomBaseUrl" placeholder="https://dashscope-intl.aliyuncs.com/compatible-mode/v1" class="input-field">
+                    </div>
+
+                    <div class="inline-form">
+                        <label for="inputApiKey" class="small-label" style="min-width:110px;">Chiave API:</label>
+                        <input type="password" id="inputApiKey" placeholder="Incolla qui la chiave (sk-or-v1-... oppure AIzaSy...)" class="input-field">
+                        <button id="btnToggleKeyVisibility" class="btn btn-ghost btn-sm" type="button">Mostra</button>
+                        <button id="btnSaveAndTestKey" class="btn btn-primary" type="button">Salva e Carica Modelli</button>
+                    </div>
+
+                    <div class="inline-form" style="margin-top: 10px;">
+                        <label for="selectGeminiModel" class="small-label" style="min-width:110px;">Gestione Modelli:</label>
+                        <select id="selectGeminiModel" class="input-field" style="max-width: 460px;">
+                            <option value="AUTO">&#9889; AUTOMATICO INTELLIGENTE (Dal più potente al più leggero con Fallback)</option>
+                        </select>
+                        <input type="text" id="inputManualModel" class="hidden" value="">
+                        <button id="btnDeleteSavedKey" class="btn btn-ghost btn-sm text-danger" type="button">Rimuovi chiave</button>
+                    </div>
+
+                <hr class="divider">
+
+                <div class="setup-section">
+                    <h4>2. Genera "Magic Link" Cifrato per chi scrive la tesi (Windows &amp; Mac)</h4>
+                    <p class="help-text">
+                        Il Magic Link cifra con <code>AES-GCM</code> sia la chiave API sia il provider e il modello scelto (es. Qwen su OpenRouter). Chi riceve il link dovrà solo inserire il PIN una volta, senza registrarsi a nessun sito tecnico.
+                    </p>
+                    <div class="inline-form">
+                        <input type="text" id="inputCreatePin" placeholder="Scegli un PIN (es. 2026)" class="input-field" style="max-width: 220px;">
+                        <button id="btnGenerateMagicLink" class="btn btn-secondary" type="button">Genera e Copia Magic Link</button>
+                    </div>
+                    <input type="text" id="outputMagicLink" class="input-field readonly-link hidden" readonly>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-ghost" data-close-modal="modalSetup">Chiudi</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL 2: SIMPLIFIED RULES, PRESET PACKS & AI RULE EXTRACTOR -->
+    <div id="modalDomains" class="modal-backdrop hidden">
+        <div class="modal-card modal-wide">
+            <div class="modal-header">
+                <h3>Configurazione Semplificata: Capitoli, Termini Protetti e Regole di Stile</h3>
+                <button class="btn-icon" data-close-modal="modalDomains">&times;</button>
+            </div>
+            <div class="modal-body">
+                <!-- STEP-BY-STEP EXPLANATION FOR END USER -->
+                <div class="callout" style="margin-bottom:12px;">
+                    <strong>Come aggiungere nuove regole senza complicazioni tecniche:</strong>
+                    Non serve scrivere codici! Puoi <strong>(A)</strong> attivare con un clic i pacchetti pronti qui sotto, <strong>(B)</strong> incollare un articolo trovato online sui "trucchi anti-IA" o una pagina scritta dal tuo relatore per far estrarre automaticamente le regole all'IA, oppure <strong>(C)</strong> aggiungere una singola parola/frase da evitare con il pulsante rapido.
+                </div>
+
+                <!-- AI EXTRACTOR FROM ONLINE SOURCES OR PROFESSOR SAMPLE -->
+                <div class="rule-assistant-box">
+                    <h4>&#10024; Importatore Automatico Regole da Fonti Online o Testi del Professore</h4>
+                    <p class="help-text" style="margin-bottom:6px;">
+                        Hai trovato online un elenco di espressioni tipiche dell'IA da evitare, oppure hai 2 pagine di un articolo del tuo relatore di cui vuoi imitare lo stile? Incolla il testo qui sotto: l'IA estrarrà in automatico le regole pronte all'uso.
+                    </p>
+                    <textarea id="inputSourceForRules" class="input-field" rows="3"
+                              placeholder="Incolla qui un brano da una guida online (anche in inglese!), una lista di consigli di scrittura o un estratto accademico modello..."></textarea>
+                    <div class="inline-form" style="margin-top:6px; justify-content: space-between;">
+                        <div class="preset-packs-row">
+                            <span class="small-label">Pacchetti 1-Clic:</span>
+                            <button type="button" class="btn btn-secondary btn-sm" data-pack="antiBurocratese">+ Pack Anti-Burocratese</button>
+                            <button type="button" class="btn btn-secondary btn-sm" data-pack="antiClichéLLM">+ Pack Spie ChatGPT/Gemini</button>
+                            <button type="button" class="btn btn-secondary btn-sm" data-pack="stileTaruffo">+ Pack Stile Giuridico Asciutto</button>
+                        </div>
+                        <button type="button" id="btnExtractRulesWithAI" class="btn btn-primary btn-sm">
+                            Estrai Regole con l'IA dal Testo Incollato
+                        </button>
+                    </div>
+                </div>
+
+                <div class="domain-edit-grid" style="margin-top:14px;">
+                    <div>
+                        <div class="section-title-row">
+                            <h4>Capitoli della Tesi</h4>
+                            <button id="btnAddChapter" type="button" class="btn btn-secondary btn-sm">+ Capitolo</button>
+                        </div>
+                        <div id="chaptersEditorList" class="chapters-editor-list"></div>
+
+                        <label class="field-label" style="margin-top:10px;">Titolo Capitolo:</label>
+                        <input type="text" id="editChapTitle" class="input-field">
+
+                        <label class="field-label" style="margin-top:8px;">Argomento e Autori del Capitolo:</label>
+                        <textarea id="editChapContext" class="input-field" rows="3"></textarea>
+                    </div>
+
+                    <div>
+                        <!-- VISUAL CHIPS FOR BANNED RULES -->
+                        <label class="field-label">
+                            Espressioni e Costrutti Vietati Attivi (<span id="activeRulesCount">0</span>) — clicca <code>&times;</code> per rimuovere:
+                        </label>
+                        <div class="inline-form" style="margin-bottom:6px;">
+                            <input type="text" id="inputQuickBanPhrase" class="input-field" placeholder="Es. in tale ottica (frase vietata)">
+                            <input type="text" id="inputQuickBanHint" class="input-field" placeholder="Sostituto opzionale (es. quindi)">
+                            <button type="button" id="btnAddQuickRule" class="btn btn-secondary btn-sm">+ Aggiungi</button>
+                        </div>
+                        <div id="rulesChipsContainer" class="chips-box"></div>
+                        <textarea id="editCustomBanned" class="hidden"></textarea>
+
+                        <label class="field-label" style="margin-top:12px;">
+                            Termini Giuridici Protetti / Freeze List (l'IA non li cambierà mai — uno per riga):
+                        </label>
+                        <textarea id="editFreezeTerms" class="input-field" rows="5"></textarea>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer spread">
+                <button id="btnResetDefaults" type="button" class="btn btn-ghost text-danger">Ripristina Impostazioni Iniziali</button>
+                <div>
+                    <button class="btn btn-ghost" type="button" data-close-modal="modalDomains">Annulla</button>
+                    <button id="btnSaveDomains" type="button" class="btn btn-primary">Salva Tutto</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL 3: USER OPERATIONAL GUIDE -->
+    <div id="modalGuide" class="modal-backdrop hidden">
+        <div class="modal-card modal-wide">
+            <div class="modal-header">
+                <h3>Guida Semplice — Come usare Calibro Giuridico per una Tesi a prova di Antiplagio</h3>
+                <button class="btn-icon" data-close-modal="modalGuide">&times;</button>
+            </div>
+            <div class="modal-body guide-content">
+                <div class="callout">
+                    <strong>Il segreto in 2 righe:</strong>
+                    I detector anti-IA (Turnitin, Compilatio, ZeroGPT) scoprono i testi generati dall'IA perché hanno <strong>tutte le frasi della stessa lunghezza</strong> e usano sempre le stesse formule (<em>"consente di"</em>, <em>"porre in essere"</em>, gerundi finali). Quest'app usa un flusso in <strong>2 Schede</strong> e modelli alternativi (come Qwen/DeepSeek) per produrre un testo rigoroso ma matematicamente umano.
+                </div>
+
+                <h4>Flusso Consigliato per Scrivere Nuovi Paragrafi (Scheda 2 &rarr; Scheda 1)</h4>
+                <ol>
+                    <li><strong>Studia il concetto:</strong> Leggi gli appunti o interroga pure NotebookLM sulle tue fonti (es. Taruffo, Kelsen, art. 191 c.p.p.), ma <em>non copiare</em> il testo generato da NotebookLM.</li>
+                    <li><strong>Detta col tuo computer (Scheda 2):</strong> Apri Word, Apple Pages o Google Docs, attiva la loro dettatura vocale (oppure premi <code>Win+H</code> su Windows / due volte <code>Fn</code> su Mac) e <strong>spiega il concetto a voce con parole tue</strong>. Incolla quel testo grezzo nella <strong>Scheda 2 ("Da Dettato / Appunti a Bozza Giuridica")</strong> e clicca <em>"Genera Bozza Giuridica"</em>.</li>
+                    <li><strong>Rifinisci la "Bella Copia" (Scheda 1):</strong> La bozza passa automaticamente nella <strong>Scheda 1</strong>. Guarda la barra colorata in alto: se vedi barre <strong>Rosse</strong> o <strong>Gialle</strong>, cliccale! A destra si aprirà la frase <strong>immersa nel suo contesto (frase prima e frase dopo)</strong>. Clicca <em>"Genera 3 Varianti IA"</em>, scegli quella che suona meglio e infine premi <strong>"Copia per Google Docs"</strong>.</li>
+                </ol>
+
+                <h4>Hai già un capitolo scritto (es. Capitolo 1)?</h4>
+                <p>
+                    Salta direttamente alla <strong>Scheda 1 ("Bella Copia &amp; Bisturi")</strong>: copia un sottocapitolo da Google Docs (1-2 pagine alla volta) e incollalo a sinistra. Corsivi, grassetti e citazioni tra caporali <code>«...»</code> vengono protetti automaticamente. Intervieni solo sulle frasi Rosse e Gialle finché il semaforo <strong>Burstiness</strong> in alto diventa Verde!
+                </p>
+
+                <h4>Personalizzare Capitoli, Regole e Spazi</h4>
+                <ul>
+                    <li><strong>Trascina i bordi:</strong> Puoi allargare o stringere le colonne trascinando la barra grigia verticale al centro (e quella orizzontale sotto le varianti).</li>
+                    <li><strong>Aggiungi Regole in 1 clic:</strong> Clicca in alto su <strong>"Configura Dominio"</strong> per cambiare i titoli dei capitoli, proteggere nuovi articoli di legge o incollare consigli di scrittura trovati online affinché l'IA li impari subito.</li>
+                </ul>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-primary" data-close-modal="modalGuide">Tutto chiaro, iniziamo!</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL 4: JSON BACKUP IMPORT/EXPORT -->
+    <div id="modalBackup" class="modal-backdrop hidden">
+        <div class="modal-card">
+            <div class="modal-header">
+                <h3>Esporta / Importa Sessione (.json)</h3>
+                <button class="btn-icon" data-close-modal="modalBackup">&times;</button>
+            </div>
+            <div class="modal-body">
+                <p class="help-text">
+                    Scarica un file <code>.json</code> con il testo attualmente nell'editor, i capitoli personalizzati e la tua Freeze List per passarli da Windows a Mac (la API Key non viene inclusa nel file per sicurezza).
+                </p>
+                <div class="inline-form" style="margin-bottom: 16px;">
+                    <button id="btnDownloadBackup" class="btn btn-primary">Scarica Backup (.json)</button>
+                    <label class="btn btn-secondary" style="cursor:pointer;">
+                        Carica File Backup (.json)
+                        <input type="file" id="inputUploadBackup" accept=".json" hidden>
+                    </label>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-ghost" data-close-modal="modalBackup">Chiudi</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- TOAST CONTAINER -->
+    <div id="toastContainer" class="toast-container"></div>
+
+    <script src="app.js"></script>
+</body>
+</html>
