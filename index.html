@@ -56,7 +56,7 @@
         </div>
 
         <div class="metric-card" title="Citazioni letterali tra caporali «...» protette automaticamente dalla riscrittura.">
-            <span class="metric-label">Citazioni «...» Blindate</span>
+            <span class="metric-label">Citazioni &amp; Note Blindate</span>
             <div class="metric-value-row">
                 <strong id="metricQuotes">0</strong>
                 <span class="badge badge-info">Scudo Attivo</span>
@@ -89,14 +89,16 @@
                 </div>
 
                 <div class="editor-toolbar">
-                    <button id="btnUndoSnapshot" class="btn btn-ghost btn-sm" disabled title="Annulla ultima modifica (Rollback)">
-                        &#8630; Rollback (<span id="undoCount">0</span>)
-                    </button>
-                    <button id="btnSampleText" class="btn btn-ghost btn-sm" title="Carica estratto di prova dal Cap. 1.1">
-                        Carica Esempio 1.1
-                    </button>
-                    <button id="btnClearEditor" class="btn btn-ghost btn-sm">Svuota</button>
-                    <button id="btnCopyForGDocs" class="btn btn-success btn-sm" title="Copia preservando corsivi, grassetti e apici per Google Docs">
+                    <div class="history-btn-group">
+                        <button id="btnUndoSnapshot" type="button" class="btn btn-ghost btn-sm" disabled title="Annulla ultima azione (Ctrl+Z)">
+                            &#8630; Indietro (<span id="undoCount">0</span>)
+                        </button>
+                        <button id="btnRedoSnapshot" type="button" class="btn btn-ghost btn-sm" disabled title="Ripeti azione annullata (Ctrl+Y)">
+                            &#8631; Avanti (<span id="redoCount">0</span>)
+                        </button>
+                    </div>
+                    <button id="btnClearEditor" type="button" class="btn btn-ghost btn-sm" title="Svuota l'editor (annullabile con Indietro)">Svuota</button>
+                    <button id="btnCopyForGDocs" type="button" class="btn btn-success btn-sm" title="Copia preservando corsivi, grassetti e apici per Google Docs">
                         Copia per Google Docs
                     </button>
                 </div>
@@ -106,11 +108,17 @@
             <div id="viewBisturi" class="mode-view active">
                 <div class="formatting-subbar">
                     <div class="format-btns">
-                        <button type="button" class="fmt-btn" data-cmd="italic" title="Corsivo (Ctrl+I)"><em>I</em> Corsivo</button>
+                        <button type="button" class="fmt-btn" data-cmd="italic" title="Corsivo per termini latini/stranieri e titoli opere (Ctrl+I)"><em>I</em> Corsivo</button>
                         <button type="button" class="fmt-btn" data-cmd="bold" title="Grassetto (Ctrl+B)"><strong>B</strong> Grassetto</button>
-                        <button type="button" class="fmt-btn" id="btnInsertCaporali" title="Racchiudi selezione tra caporali «...»">«Citazione»</button>
+                        <button type="button" class="fmt-btn" data-cmd="superscript" title="Apice per richiamo nota a piè di pagina">x<sup>1</sup> Apice</button>
+                        <span class="fmt-sep"></span>
+                        <button type="button" class="fmt-btn" id="btnInsertCaporali" title="Racchiudi selezione tra caporali «...» (citazione testuale protetta)">«Citazione»</button>
+                        <button type="button" class="fmt-btn" id="btnInsertSmartQuotes" title="Racchiudi selezione tra virgolette alte “...” (enfasi o citazione interna)">“Inciso”</button>
+                        <button type="button" class="fmt-btn" id="btnInsertBracketRef" title="Inserisci o racchiudi riferimento bibliografico [...] protetto">[Fonte]</button>
+                        <span class="fmt-sep"></span>
+                        <button type="button" class="fmt-btn" id="btnClearFormat" title="Rimuove grassetti, corsivi o apici dalla selezione mantenendo il testo">T<sub>x</sub> Pulisci</button>
                     </div>
-                    <span class="subbar-tip">Fase finale ("Bella"): clicca una barra in alto o un periodo a destra per rifinirlo nel suo contesto.</span>
+                    <span class="subbar-tip">Usa <code>Ctrl+Z</code> / <code>Ctrl+Y</code> per muoverti tra modifiche manuali e varianti IA.</span>
                 </div>
 
                 <div id="richEditor" class="rich-editor" contenteditable="true" spellcheck="true"

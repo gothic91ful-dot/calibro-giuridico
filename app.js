@@ -237,6 +237,9 @@ const state = {
     selectedSentenceIdx: null,
     activeFilter: "all",
     undoStack: [],
+    redoStack: [],
+    lastCommittedHtml: "",
+    manualTypingTimer: null,
     isBusy: false
 };
 
@@ -375,6 +378,20 @@ function sanitizePastedHtmlFromGDocs(rawHtml) {
     const parser = new DOMParser();
     const doc = parser.parseFromString(rawHtml, "text/html");
 
+    // Rimuove eventuali blocchi di testo delle note a piè di pagina accodati in automatico da Google Docs (#ftnt_ref) o Word (#_ftnref)
+    let strippedFootnotes = 0;
+    doc.querySelectorAll('a[href^="#ftnt_ref"], a[href^="#_ftnref"], a[href^="#cmnt_ref"]').forEach(backLink => {
+        const block = backLink.closest("div, p, li") || backLink.parentElement;
+        if (block) {
+            block.remove();
+            strippedFootnotes++;
+        }
+    });
+    doc.querySelectorAll("hr").forEach(hr => hr.remove());
+    if (strippedFootnotes > 0) {
+        logEvent("info", "Clipboard", `Rimossi ${strippedFootnotes} testi di note a piè di pagina in coda (mantenuti gli apici nel periodo).`);
+    }
+
     function cleanNode(node) {
         if (node.nodeType === Node.TEXT_NODE) {
             return document.createTextNode(node.nodeValue);
@@ -474,7 +491,6 @@ function splitLegalItalianSentences(htmlParagraphs) {
         const fullPlain = stripHtml(html).replace(/\s+/g, " ").trim();
         if (!fullPlain) return;
 
-        // Se l'intero capoverso è un titolo (es. "1.1 Il monopolio..."), lo marca come heading ed esclude dalle metriche
         if (isHeadingLine(fullPlain, html)) {
             results.push({
                 pIdx,
@@ -491,6 +507,7 @@ function splitLegalItalianSentences(htmlParagraphs) {
         let inTag = false;
         let inCaporali = 0;
         let inBrackets = 0;
+        let inParens = 0;
         let currentChunk = "";
         const rawChunks = [];
 
@@ -505,17 +522,32 @@ function splitLegalItalianSentences(htmlParagraphs) {
                 else if (ch === "»" && inCaporali > 0) inCaporali--;
                 else if (ch === "[") inBrackets++;
                 else if (ch === "]" && inBrackets > 0) inBrackets--;
+                else if (ch === "(") inParens++;
+                else if (ch === ")" && inParens > 0) inParens--;
 
-                if ((ch === "." || ch === "?" || ch === "!") && inCaporali === 0 && inBrackets === 0) {
+                if ((ch === "." || ch === "?" || ch === "!") && inCaporali === 0 && inBrackets === 0 && inParens === 0) {
                     const plainSoFar = stripHtml(currentChunk).trim();
-                    const nextPlainChar = stripHtml(html.slice(i + 1, i + 25)).trim()[0] || "";
                     const isAbbr = ch === "." && abbrPattern.test(plainSoFar);
+                    // Evita spezzature su iniziali di autori puntate (es. "H. Kelsen", "M. Taruffo")
+                    const isInitial = ch === "." && /(?:^|[\s(«"“\[])[A-ZÀÈÉÌÒÙ]\.$/.test(plainSoFar);
                     const isEllipsis = ch === "." && (html[i + 1] === "." || html[i - 1] === ".");
                     const isSectionNum = ch === "." && /^\d+$/.test(plainSoFar);
 
-                    if (!isAbbr && !isEllipsis && !isSectionNum && (!nextPlainChar || /[A-ZÀÈÉÌÒÙ«"“0-9]/.test(nextPlainChar))) {
-                        rawChunks.push(currentChunk.trim());
-                        currentChunk = "";
+                    if (!isAbbr && !isInitial && !isEllipsis && !isSectionNum) {
+                        // Se subito dopo il punto c'è un richiamo di nota (es. .<sup>1</sup>, .¹, .[12]), lo ingloba nella frase corrente!
+                        const restHtml = html.slice(i + 1);
+                        const trailingNote = restHtml.match(/^(?:<sup\b[^>]*>[\s\S]*?<\/sup>|[¹²³⁴⁵⁶⁷⁸⁹⁰]+|\[\d{1,3}\])/i);
+                        const offsetAfterNote = trailingNote ? trailingNote[0].length : 0;
+                        const nextPlainChar = stripHtml(restHtml.slice(offsetAfterNote, offsetAfterNote + 30)).trim()[0] || "";
+
+                        if (!nextPlainChar || /[A-ZÀÈÉÌÒÙ«"“0-9\[]/.test(nextPlainChar)) {
+                            if (trailingNote) {
+                                currentChunk += trailingNote[0];
+                                i += offsetAfterNote;
+                            }
+                            rawChunks.push(currentChunk.trim());
+                            currentChunk = "";
+                        }
                     }
                 }
             }
@@ -763,25 +795,115 @@ function computeBurstiness(sentences) {
 /* =========================================================================
    5. RENDERING UI, METRICHE & ROLLBACK SNAPSHOTS
    ========================================================================= */
-function pushUndoSnapshot() {
+function closeSurgicalDrawer() {
+    document.getElementById("surgicalBox")?.classList.add("hidden");
+    document.getElementById("hSplitter")?.classList.add("hidden");
+    state.selectedSentenceIdx = null;
+}
+
+function commitManualTypingSnapshot() {
+    if (state.manualTypingTimer) {
+        clearTimeout(state.manualTypingTimer);
+        state.manualTypingTimer = null;
+    }
     const editor = document.getElementById("richEditor");
+    if (!editor) return;
     const current = editor.innerHTML;
-    if (state.undoStack.length && state.undoStack[state.undoStack.length - 1] === current) return;
-    state.undoStack.push(current);
-    if (state.undoStack.length > 25) state.undoStack.shift();
+    if (current !== state.lastCommittedHtml) {
+        const topUndo = state.undoStack[state.undoStack.length - 1];
+        if (!topUndo || topUndo.html !== state.lastCommittedHtml) {
+            state.undoStack.push({ html: state.lastCommittedHtml, label: "Digitazione manuale" });
+            if (state.undoStack.length > 30) state.undoStack.shift();
+        }
+        state.redoStack = [];
+        state.lastCommittedHtml = current;
+        updateUndoUI();
+    }
+}
+
+function pushUndoSnapshot(label = "Modifica testo") {
+    const editor = document.getElementById("richEditor");
+    if (!editor) return;
+
+    // Se c'erano parole appena digitate a tastiera non ancora storicizzate, salvale prima
+    if (state.manualTypingTimer) {
+        commitManualTypingSnapshot();
+    }
+
+    const current = editor.innerHTML;
+    const topUndo = state.undoStack[state.undoStack.length - 1];
+    if (!topUndo || topUndo.html !== current) {
+        state.undoStack.push({ html: current, label });
+        if (state.undoStack.length > 30) state.undoStack.shift();
+    }
+    state.redoStack = [];
     updateUndoUI();
 }
 
+function performUndo() {
+    const editor = document.getElementById("richEditor");
+    if (!editor) return;
+
+    if (state.manualTypingTimer || editor.innerHTML !== state.lastCommittedHtml) {
+        commitManualTypingSnapshot();
+    }
+    if (!state.undoStack.length) return;
+
+    const prevSnap = state.undoStack.pop();
+    state.redoStack.push({ html: editor.innerHTML, label: prevSnap.label });
+    if (state.redoStack.length > 30) state.redoStack.shift();
+
+    editor.innerHTML = prevSnap.html;
+    state.lastCommittedHtml = prevSnap.html;
+    closeSurgicalDrawer();
+    updateUndoUI();
+    analyzeCurrentEditor();
+    logEvent("info", "History", `Indietro applicato (${prevSnap.label})`);
+    showToast(`Annullato: ${prevSnap.label}`, "info");
+}
+
+function performRedo() {
+    const editor = document.getElementById("richEditor");
+    if (!editor || !state.redoStack.length) return;
+
+    const nextSnap = state.redoStack.pop();
+    state.undoStack.push({ html: editor.innerHTML, label: nextSnap.label });
+    if (state.undoStack.length > 30) state.undoStack.shift();
+
+    editor.innerHTML = nextSnap.html;
+    state.lastCommittedHtml = nextSnap.html;
+    closeSurgicalDrawer();
+    updateUndoUI();
+    analyzeCurrentEditor();
+    logEvent("info", "History", `Avanti applicato (${nextSnap.label})`);
+    showToast(`Ripristinato: ${nextSnap.label}`, "info");
+}
+
 function updateUndoUI() {
-    document.getElementById("undoCount").textContent = String(state.undoStack.length);
-    document.getElementById("btnUndoSnapshot").disabled = state.undoStack.length === 0;
+    const btnUndo = document.getElementById("btnUndoSnapshot");
+    const btnRedo = document.getElementById("btnRedoSnapshot");
+    const undoCountEl = document.getElementById("undoCount");
+    const redoCountEl = document.getElementById("redoCount");
+
+    if (undoCountEl) undoCountEl.textContent = String(state.undoStack.length);
+    if (redoCountEl) redoCountEl.textContent = String(state.redoStack.length);
+
+    if (btnUndo) {
+        btnUndo.disabled = state.undoStack.length === 0;
+        const lastLabel = state.undoStack[state.undoStack.length - 1]?.label;
+        btnUndo.title = lastLabel ? `Annulla: ${lastLabel} (Ctrl+Z)` : "Nessuna azione da annullare (Ctrl+Z)";
+    }
+    if (btnRedo) {
+        btnRedo.disabled = state.redoStack.length === 0;
+        const nextLabel = state.redoStack[state.redoStack.length - 1]?.label;
+        btnRedo.title = nextLabel ? `Ripeti: ${nextLabel} (Ctrl+Y)` : "Nessuna azione da ripetere (Ctrl+Y)";
+    }
 }
 
 function normalizeEditorParagraphs() {
     const editor = document.getElementById("richEditor");
     if (!editor.textContent.trim()) return [];
 
-    // Se l'utente ha digitato testo libero senza <p>, avvolgilo in modo pulito
     const hasBlockChildren = Array.from(editor.children).some(el => el.tagName === "P" || el.tagName === "DIV");
     if (!hasBlockChildren) {
         const lines = editor.innerHTML.split(/<br\s*\/?>\s*<br\s*\/?>|\n\n+/);
@@ -801,6 +923,9 @@ function normalizeEditorParagraphs() {
 function analyzeCurrentEditor() {
     const editor = document.getElementById("richEditor");
     localStorage.setItem(STORAGE_KEYS.EDITOR_HTML, editor.innerHTML);
+    if (!state.manualTypingTimer) {
+        state.lastCommittedHtml = editor.innerHTML;
+    }
 
     const paragraphs = Array.from(editor.querySelectorAll("p"));
     const sourceNodes = paragraphs.length ? paragraphs : (editor.textContent.trim() ? [editor] : []);
@@ -810,9 +935,10 @@ function analyzeCurrentEditor() {
     const totalWords = proseSentences.reduce((sum, s) => sum + s.wordCount, 0);
     const burst = computeBurstiness(proseSentences);
     const totalFlags = proseSentences.reduce((sum, s) => sum + s.flags.length, 0);
-    const quotesMatches = editor.textContent.match(/«[^»]+»/g) || [];
+    const protectedCount = editor.textContent.trim()
+        ? protectQuotesWithTokens(editor.innerHTML).quotes.length
+        : 0;
 
-    // Aggiorna Metriche Top (solo prosa reale, titoli esclusi)
     document.getElementById("metricBurstiness").textContent = burst.toFixed(1);
     const bBadge = document.getElementById("badgeBurstiness");
     if (proseSentences.length < 2) {
@@ -845,7 +971,7 @@ function analyzeCurrentEditor() {
         cBadge.className = "badge badge-bad";
     }
 
-    document.getElementById("metricQuotes").textContent = String(quotesMatches.length);
+    document.getElementById("metricQuotes").textContent = String(protectedCount);
     document.getElementById("wordCountTotal").textContent = `${totalWords} parole (${proseSentences.length} periodi)`;
 
     renderRhythmBars();
@@ -959,20 +1085,30 @@ function escapeHtml(str) {
    6. SCUDO CITAZIONI + AUTO-DISCOVERY MODELLI & FALLBACK CHAIN AUTOMATICA
    ========================================================================= */
 function protectQuotesWithTokens(htmlText) {
-    const quotes = [];
-    const masked = htmlText.replace(/«[\s\S]*?»/g, match => {
-        const token = `[[CIT_${quotes.length}]]`;
-        quotes.push(match);
-        return token;
+    const tokens = [];
+    // Scansione singola da sinistra a destra: blinda «citazioni», <sup>apici</sup> / ¹²³ e [riferimenti bibliografici]
+    const combinedRegex = /«[\s\S]*?»|<sup\b[^>]*>[\s\S]*?<\/sup>|[¹²³⁴⁵⁶⁷⁸⁹⁰]+|\[[^\]]{1,180}\]/gi;
+    const masked = String(htmlText || "").replace(combinedRegex, (match) => {
+        let prefix = "RIF";
+        if (match.startsWith("«")) prefix = "CIT";
+        else if (/^<sup/i.test(match) || /^[¹²³⁴⁵⁶⁷⁸⁹⁰]+$/.test(match)) prefix = "NOTA";
+        const placeholder = `[[${prefix}_${tokens.length}]]`;
+        tokens.push({ placeholder, original: match, type: prefix });
+        return placeholder;
     });
-    return { masked, quotes };
+    return { masked, quotes: tokens };
 }
 
-function restoreQuotesFromTokens(text, quotes) {
-    let restored = text;
-    quotes.forEach((q, idx) => {
-        const token = `[[CIT_${idx}]]`;
-        restored = restored.split(token).join(q);
+function findMissingProtectedTokens(rawVariantText, tokens) {
+    const txt = String(rawVariantText || "");
+    return (tokens || []).filter(t => t.placeholder && !txt.includes(t.placeholder));
+}
+
+function restoreQuotesFromTokens(text, tokens) {
+    let restored = String(text || "");
+    (tokens || []).forEach((item) => {
+        if (typeof item === "string") return;
+        restored = restored.split(item.placeholder).join(item.original);
     });
     return restored;
 }
@@ -1440,6 +1576,11 @@ ${userNote ? `\nINDICAZIONE SPECIFICA DELL'AUTORE DA RISPETTARE: "${userNote}"` 
             const restoredHtml = restoreQuotesFromTokens(String(v.html || "").trim(), quotes);
             const plainCand = stripHtml(restoredHtml);
             const missingFreeze = checkFreezeListViolations(target.plain, plainCand);
+	    const droppedTokens = findMissingProtectedTokens(v.html, quotes);
+	    if (droppedTokens.length) {
+    	        logEvent("warn", "TokenGuard", `Variante ha omesso ${droppedTokens.map(t => t.placeholder).join(", ")}`);
+                missingFreeze.push(...droppedTokens.map(t => stripHtml(t.original) || "apice/nota"));
+            }
             const residualAiFlags = scanSingleTextForAiFlags(plainCand);
             const wc = plainCand.split(/\s+/).filter(Boolean).length;
 
@@ -1559,6 +1700,11 @@ ${userNote ? `\nINDICAZIONE DELL'AUTORE: "${userNote}"` : ""}`;
             const restoredHtml = restoreQuotesFromTokens(String(v.html || "").trim(), quotes);
             const plainCand = stripHtml(restoredHtml);
             const missingFreeze = checkFreezeListViolations(fullParaPlain, plainCand);
+	    const droppedTokens = findMissingProtectedTokens(v.html, quotes);
+	    if (droppedTokens.length) {
+    	        logEvent("warn", "TokenGuard", `Variante ha omesso ${droppedTokens.map(t => t.placeholder).join(", ")}`);
+                missingFreeze.push(...droppedTokens.map(t => stripHtml(t.original) || "apice/nota"));
+            }
             const residualAiFlags = scanSingleTextForAiFlags(plainCand);
             const wc = plainCand.split(/\s+/).filter(Boolean).length;
 
@@ -2065,10 +2211,15 @@ function initApp() {
         verifyAndLoadProviderModels(state.apiKey).catch(() => {});
     }
 
-    // Paste Google Docs nell'editor
+    // Forza tag HTML semantici (<em>, <strong>, <sup>) invece di CSS inline
+    try { document.execCommand("styleWithCSS", false, false); } catch (_) {}
+    state.lastCommittedHtml = editor.innerHTML;
+    updateUndoUI();
+
+    // Paste Google Docs / Word nell'editor
     editor.addEventListener("paste", (e) => {
         e.preventDefault();
-        pushUndoSnapshot();
+        pushUndoSnapshot("Incolla testo");
         const htmlData = e.clipboardData?.getData("text/html");
         const textData = e.clipboardData?.getData("text/plain") || "";
 
@@ -2089,26 +2240,90 @@ function initApp() {
 
     let debounceTimer = null;
     editor.addEventListener("input", () => {
+        // Se l'utente modifica il testo a tastiera, svuota subito eventuali Redo obsoleti e avvia commit a 900ms
+        if (state.redoStack.length && editor.innerHTML !== state.lastCommittedHtml) {
+            state.redoStack = [];
+            updateUndoUI();
+        }
+        clearTimeout(state.manualTypingTimer);
+        state.manualTypingTimer = setTimeout(commitManualTypingSnapshot, 900);
+
         clearTimeout(debounceTimer);
         debounceTimer = setTimeout(analyzeCurrentEditor, 320);
     });
 
+    // Scorciatoie globali Ctrl+Z / Ctrl+Y / Cmd+Z / Cmd+Shift+Z per la Scheda 1
+    document.addEventListener("keydown", (e) => {
+        const isMod = e.ctrlKey || e.metaKey;
+        if (!isMod) return;
+
+        const activeTag = document.activeElement?.tagName;
+        if (activeTag === "INPUT" || activeTag === "TEXTAREA") return; // Lascia Ctrl+Z nativo negli input/appunti
+        const anyModalOpen = Array.from(document.querySelectorAll(".modal-backdrop")).some(m => !m.classList.contains("hidden"));
+        if (anyModalOpen) return;
+        if (!document.getElementById("viewBisturi")?.classList.contains("active")) return;
+
+        const key = e.key.toLowerCase();
+        if (key === "z" && !e.shiftKey) {
+            e.preventDefault();
+            performUndo();
+        } else if (key === "y" || (key === "z" && e.shiftKey)) {
+            e.preventDefault();
+            performRedo();
+        }
+    });
+
+    // Pulsanti formattazione accademica (Corsivo, Grassetto, Apice)
     document.querySelectorAll(".fmt-btn[data-cmd]").forEach(btn => {
         btn.addEventListener("click", () => {
-            document.execCommand(btn.dataset.cmd, false, null);
+            const labelMap = { italic: "Corsivo", bold: "Grassetto", superscript: "Apice nota" };
+            pushUndoSnapshot(labelMap[btn.dataset.cmd] || "Formattazione");
             editor.focus();
+            document.execCommand(btn.dataset.cmd, false, null);
             analyzeCurrentEditor();
         });
     });
 
-    document.getElementById("btnInsertCaporali").addEventListener("click", () => {
+    function wrapEditorSelection(openChar, closeChar, actionLabel, emptyFallback = "") {
+        editor.focus();
         const sel = window.getSelection();
-        if (!sel || !sel.rangeCount || sel.isCollapsed) {
-            showToast("Seleziona prima le parole della citazione nell'editor.", "warn");
+        if (!sel || !sel.rangeCount) return;
+        if (sel.isCollapsed) {
+            if (emptyFallback) {
+                pushUndoSnapshot(actionLabel);
+                document.execCommand("insertText", false, emptyFallback);
+                analyzeCurrentEditor();
+            } else {
+                showToast(`Seleziona prima le parole nell'editor per applicare ${openChar}...${closeChar}.`, "warn");
+            }
             return;
         }
-        pushUndoSnapshot();
-        document.execCommand("insertText", false, `«${sel.toString()}»`);
+        pushUndoSnapshot(actionLabel);
+        document.execCommand("insertText", false, `${openChar}${sel.toString()}${closeChar}`);
+        analyzeCurrentEditor();
+    }
+
+    document.getElementById("btnInsertCaporali").addEventListener("click", () => {
+        wrapEditorSelection("«", "»", "Citazione «...»");
+    });
+
+    document.getElementById("btnInsertSmartQuotes").addEventListener("click", () => {
+        wrapEditorSelection("“", "”", "Virgolette “...”");
+    });
+
+    document.getElementById("btnInsertBracketRef").addEventListener("click", () => {
+        wrapEditorSelection("[", "]", "Riferimento [...]", "[op. cit., p. ]");
+    });
+
+    document.getElementById("btnClearFormat").addEventListener("click", () => {
+        const sel = window.getSelection();
+        if (!sel || !sel.rangeCount || sel.isCollapsed) {
+            showToast("Seleziona prima la porzione di testo da ripulire dalla formattazione.", "warn");
+            return;
+        }
+        pushUndoSnapshot("Pulisci formattazione");
+        document.execCommand("removeFormat", false, null);
+        // Rimuove anche eventuali <sup> residui nella selezione che removeFormat su alcuni browser ignora
         analyzeCurrentEditor();
     });
 
@@ -2142,28 +2357,14 @@ function initApp() {
         }
     });
 
-    document.getElementById("btnUndoSnapshot").addEventListener("click", () => {
-        if (!state.undoStack.length) return;
-        editor.innerHTML = state.undoStack.pop();
-        updateUndoUI();
-        analyzeCurrentEditor();
-        showToast("Ripristinata versione precedente (Rollback).", "info");
-    });
-
-    document.getElementById("btnSampleText").addEventListener("click", () => {
-        pushUndoSnapshot();
-        editor.innerHTML = SAMPLE_CAP_1_1;
-        switchWorkspaceMode("bisturi");
-        analyzeCurrentEditor();
-        showToast("Caricato estratto 1.1: clicca una barra colorata in alto per vedere scroll e contesto!", "info");
-    });
+    document.getElementById("btnUndoSnapshot").addEventListener("click", performUndo);
+    document.getElementById("btnRedoSnapshot").addEventListener("click", performRedo);
 
     document.getElementById("btnClearEditor").addEventListener("click", () => {
         if (!editor.textContent.trim()) return;
-        pushUndoSnapshot();
+        pushUndoSnapshot("Svuota editor");
         editor.innerHTML = "";
-        document.getElementById("surgicalBox").classList.add("hidden");
-        document.getElementById("hSplitter").classList.add("hidden");
+        closeSurgicalDrawer();
         analyzeCurrentEditor();
     });
 

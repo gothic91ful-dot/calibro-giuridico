@@ -1394,3 +1394,48 @@ body {
     border-radius: 4px;
     margin-bottom: 8px;
 }
+/* PATCH V6: UNDO/REDO GROUP, FORMATTING BAR & SUPERSCRIPT TYPOGRAPHY */
+.history-btn-group {
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid rgba(148, 163, 184, 0.45);
+    border-radius: 6px;
+    overflow: hidden;
+    background: #fff;
+}
+
+.history-btn-group .btn {
+    border: none;
+    border-radius: 0;
+    padding: 4px 9px;
+}
+
+.history-btn-group .btn:first-child {
+    border-right: 1px solid #dde3ec;
+}
+
+.format-btns {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+}
+
+.fmt-sep {
+    width: 1px;
+    height: 16px;
+    background: #cbd5e1;
+    margin: 0 2px;
+}
+
+.rich-editor sup,
+.sentence-text sup,
+.variant-card-body sup,
+.surgical-original sup {
+    font-size: 0.72em;
+    line-height: 0;
+    vertical-align: super;
+    color: var(--primary);
+    font-weight: 700;
+    padding: 0 1px;
+}
